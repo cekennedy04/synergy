@@ -2336,3 +2336,129 @@ check added in `tracking_residuals` is what actually catches MS-005.
 One further false alarm worth recording so it is not rediscovered: KM-003 showed a 129° single-frame
 `hip_flexion_l` difference. That frame is the *pre-fix* run spiking to 119.9° where the new run
 reads −9.5°. The fix removed an artifact; the check reported magnitude without direction.
+
+---
+
+## The synergy index was measuring where the subject was pointed (2026-09-03)
+
+Found while auditing `pelvis_rotation`'s absurd coordinate range, which was itself found while
+chasing a false alarm in the calibration-fix gate. The range turned out not to be the problem. What
+it led to is: **the cohort report's headline finding does not survive.**
+
+### What happens
+
+`pelvis_rotation` is absolute yaw in the lab frame. `ucm.py` mean-centres the joint vector across
+strides at each phase of the cycle, but the strides handed to it are **pooled across every trial in
+the session**. A subject who walked 14 degrees further round the lab on trial 15 than on trial 1
+therefore contributes a 14 degree offset in one DOF that the decomposition reads as stride-to-stride
+variability. It is not. It is where they were standing.
+
+SB is the extreme case. Its per-trial mean `pelvis_rotation` runs 168.4, **346.5**, 164.9, 164.3 …
+154.2 degrees: thirteen trials drifting monotonically through 14 degrees, and one trial 186 degrees
+away from the rest. Pooled, that single DOF carries a variance of **2426 deg²** against 0.2-3.1 for
+every other coordinate in the 18-DOF set.
+
+Note what it is *not*: not the 360 degree wind-up. Unwrapping SB-002 to the same revolution leaves
+2132 deg². The offset is ~186 degrees, and no wrapping rule removes it, because it is a real
+difference in heading, faithfully measured.
+
+### What it does to the numbers
+
+Removing each trial's own mean heading before pooling -- which preserves within-trial heading change
+and removes only the constant offset:
+
+| session | total UCM variance, pooled | heading removed |
+|---|---|---|
+| SB | **2445.1** | **19.9** |
+| MS | 252.4 | 54.8 |
+| AN | 201.7 | 94.7 |
+| KM | 139.6 | 85.7 |
+| CK | 158.1 | 153.2 |
+| HH | 71.8 | 69.3 |
+
+And it reaches ΔV, through the real decomposition, not a proxy:
+
+| limb | ΔV as published | ΔV heading removed |
+|---|---|---|
+| SB right | −0.003 | **+0.633** |
+| SB left | +0.019 | **+0.638** |
+| MS right | −0.179 | **+0.746** |
+| MS left | −0.114 | **+0.727** |
+| KM right | +0.168 | +0.444 |
+| KM left | +0.120 | +0.407 |
+| AN right | +0.398 | +0.483 |
+| AN left | +0.372 | +0.403 |
+| CK right | +0.396 | +0.385 |
+| CK left | +0.471 | +0.447 |
+| HH right | −0.190 | −0.242 |
+| HH left | +0.315 | +0.298 |
+
+SB and MS -- the two participants the report describes as carrying no synergy and anti-synergy
+respectively -- become the two strongest synergies in the cohort.
+
+### The headline finding does not survive
+
+The report's first stated finding is that GDI and the synergy index are strongly and negatively
+related, "the single most interesting thing in this dataset":
+
+| | as published | heading removed |
+|---|---|---|
+| limbs, n=12 | r = −0.68, p = 0.015 | **r = +0.12, p = 0.703** |
+| participants, n=6 | r = −0.89, p = 0.017 | **r = +0.15, p = 0.773** |
+
+It goes to nothing.
+
+**Why it looked so clean, stated carefully.** The first version of this entry said "the participants
+with the most heading movement were also the higher-GDI ones". That is not supported: GDI against
+heading spread is r = +0.63 but **p = 0.179**, and HH contradicts it outright with the
+second-highest GDI (98.35) and the *lowest* spread (1.6°). There is no general relationship between
+walking near the normative pattern and wandering round the lab, and none should be claimed.
+
+What is true is narrower and sufficient at this sample size: the two most contaminated participants,
+SB (spread 46.6°) and MS (14.2°), happen to be two of the three highest-GDI ones. At n = 6 those are
+high-leverage points. Suppressing ΔV at exactly those two ends of the GDI axis is enough to bend the
+line, without any population-level tendency existing. That is a statement about leverage in a small
+sample, not about how people walk.
+
+### Why this is the artifact and not the correction destroying signal
+
+The size of the ΔV change tracks the between-trial heading spread and nothing else:
+
+| session | heading SD across trials | ΔV change |
+|---|---|---|
+| HH | 1.6° | −0.05 / −0.02 |
+| CK | 2.2° | −0.01 / −0.02 |
+| KM | 7.4° | +0.28 / +0.29 |
+| AN | 10.4° | +0.09 / +0.03 |
+| MS | 14.0° | +0.93 / +0.84 |
+| SB | 46.6° | +0.64 / +0.62 |
+
+**Spearman ρ = +0.88, p = 0.0002.** The two sessions with stable heading are the control: if
+per-trial centring were removing real joint co-variation it would move them too, and it does not.
+
+### Scope
+
+- **GDI is unaffected.** The `reduced6` feature set drops the pelvis terms entirely. (GDI has its
+  own, separate and already-documented, exposure to heading through the foot progression angle --
+  see edit #15. Different mechanism, same underlying cause.)
+- **Per-trial synergy scores are unaffected.** `trial_scores.synergy_for_trial` on a single trial's
+  matrix has no between-trial pooling to contaminate it, so the clinician trial reports are sound.
+- **Session and cohort synergy scores are affected**: `session_report.py`, `cohort_scores.py`, and
+  everything downstream of `cohort_scores.json`, including `cohort_report.md`'s §2.3, §2.4, §2.5 and
+  its first summary finding.
+
+### What is NOT settled
+
+Per-trial mean-centring is the minimal defensible correction, not necessarily the right formulation.
+Three options are open and this entry does not choose between them:
+
+1. Centre `pelvis_rotation` per trial before pooling (what was measured above).
+2. Drop `pelvis_rotation` from the 18-DOF set, leaving 17. Absolute heading arguably has no place in
+   a pelvis-relative-COM synergy analysis at all.
+3. Express the whole configuration in a heading-relative frame, which is the largest change and the
+   only one that also addresses `pelvis_tilt`/`pelvis_list` cross-talk.
+
+Nor is the corrected regime itself validated: every limb but one now reports ΔV between +0.30 and
++0.75, which is a different distribution from the published one and needs its own scrutiny before
+anyone quotes it. **The safe reading today is that the published cohort synergy numbers and the
+GDI-synergy correlation are not usable, not that the corrected ones are.**
